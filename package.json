@@ -1,6 +1,6 @@
 {
   "name": "mmm-onedrive",
-  "version": "1.9.6",
+  "version": "1.10.0",
   "description": "MagicMirror² module to display your photos from OneDrive.",
   "license": "MIT",
   "author": "hermanho",
@@ -28,29 +28,29 @@
     "OneDrive"
   ],
   "dependencies": {
-    "@azure/msal-node": "7.2.2",
+    "@azure/msal-node": "7.2.4",
     "@microsoft/microsoft-graph-client": "3.1.0",
     "dayjs": "1.11.23",
     "heic-convert": "2.1.0",
     "image-type": "6.1.0",
-    "libheif-js": "1.23.5",
+    "libheif-js": "1.23.7",
     "re2-wasm": "1.0.2",
-    "sharp": "0.35.5"
+    "sharp": "0.35.6"
   },
   "devDependencies": {
-    "@babel/core": "8.1.2",
-    "@babel/preset-env": "8.0.7",
-    "@babel/preset-typescript": "8.0.7",
+    "@babel/core": "8.1.5",
+    "@babel/preset-env": "8.1.5",
+    "@babel/preset-typescript": "8.1.5",
     "@microsoft/microsoft-graph-types": "2.43.1",
     "@types/magicmirror-module": "2.16.6",
-    "@types/node": "24.19.2",
+    "@types/node": "24.19.4",
     "eslint-plugin-tsdoc": "0.5.4",
-    "oxlint": "1.93.0",
-    "oxlint-tsgolint": "7.0.2007",
-    "rolldown": "1.3.2",
-    "rolldown-plugin-dts": "0.30.2",
+    "oxlint": "1.97.0",
+    "oxlint-tsgolint": "7.0.2009",
+    "rolldown": "1.4.0",
+    "rolldown-plugin-dts": "0.30.5",
     "typescript": "6.0.3",
-    "vitest": "5.1.0"
+    "vitest": "5.1.2"
   },
   "engines": {
     "node": ">=22.22.2 <23 || >=24"

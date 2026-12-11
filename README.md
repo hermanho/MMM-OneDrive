@@ -61,6 +61,7 @@ albums: ["My wedding", "family share", "Travle to Paris", "from Tom"],
 ### `sort`
 
 - `new`, `old`, `random` are supported.
+- In `random` mode, the slideshow attempts each eligible photo once per round. Scanning for updates preserves the current round's progress. If at least two photos are available, the next round starts with a different photo.
 
 ### `condition`
 

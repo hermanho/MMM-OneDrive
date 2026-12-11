@@ -81,6 +81,7 @@ const createMockPhoto = (overrides: Partial<OneDriveMediaItem> = {}): OneDriveMe
 
 describe("node_helper.js", () => {
   let helper: InstanceType<typeof nodeHelperObj>;
+  let renderNext: () => Promise<void>;
 
   beforeEach(async () => {
     mockGetImageFromAlbum.mockReset();
@@ -91,6 +92,8 @@ describe("node_helper.js", () => {
     helper = new nodeHelperObj();
     helper.name = "MMM-OneDrive";
     helper.path = process.cwd();
+    helper.uiRunner = null;
+    helper.cleanUpTimer = { push: vi.fn() } as any;
     helper.sendSocketNotification = vi.fn();
     helper.readFileSafe = vi.fn(() => Promise.resolve(""));
     helper.writeFileSafe = vi.fn(() => Promise.resolve());
@@ -109,12 +112,14 @@ describe("node_helper.js", () => {
     };
 
     await helper.initializeAfterLoading(config as any);
+    renderNext = mockCreateIntervalRunner.mock.calls[0][0];
     helper.selectedAlbums = [{ id: "album-1", name: "Album 1" } as any];
     vi.clearAllMocks();
   });
 
   afterEach(() => {
     helper?.stop();
+    vi.restoreAllMocks();
     vi.clearAllMocks();
   });
 
@@ -163,20 +168,107 @@ describe("node_helper.js", () => {
   });
 
   it("prepareShowPhoto sends RENDER_PHOTO with the cached module URL", async () => {
-    helper.localPhotoList = [
-      createMockPhoto({ id: "photo-1", filename: "My Photo.JPG", _albumId: "album-1" }),
-    ];
-    helper.selectedAlbums = [{ id: "album-1", name: "Album 1" } as any];
+    const photo = createMockPhoto({ filename: "My Photo.JPG" });
 
-    const result = await helper.prepareShowPhoto({ photoId: "photo-1" });
+    const result = await helper.prepareShowPhoto(photo);
 
     expect(result).toBe(true);
     expect(mockUrlToDisk.mock.calls[0][0]).toEqual(expect.objectContaining({ id: "photo-1" }));
-    expect(mockUrlToDisk.mock.calls[0][1]).toEqual(expect.stringContaining("cache/photos/my photo.jpg-cache.jpg"));
+    const cacheFilename = mockUrlToDisk.mock.calls[0][1].split("/").at(-1);
+    expect(cacheFilename).toMatch(/^[a-f0-9]{64}-cache\.jpg$/);
+    expect(helper.cleanUpTimer?.push).toHaveBeenCalledWith(cacheFilename);
     expect(helper.sendSocketNotification).toHaveBeenCalledWith("RENDER_PHOTO", expect.objectContaining({
-      url: "modules/MMM-OneDrive/cache/photos/my%20photo.jpg-cache.jpg",
+      url: `modules/MMM-OneDrive/cache/photos/${cacheFilename}`,
       album: expect.objectContaining({ id: "album-1" }),
     }));
+  });
+
+  it("finishes the random round across scans and avoids a repeat at the next round boundary", async () => {
+    vi.spyOn(Math, "random").mockReturnValue(0.99);
+    helper.config.sort = "random";
+    const first = createMockPhoto({ id: "first" });
+    const second = createMockPhoto({ id: "second" });
+    const third = createMockPhoto({ id: "third" });
+    const removed = createMockPhoto({ id: "removed" });
+    mockGetImageFromAlbum.mockResolvedValue([first, second, removed]);
+    await helper.getImageList();
+
+    const download = Promise.withResolvers<number>();
+    mockUrlToDisk.mockReturnValueOnce(download.promise);
+    const firstRender = renderNext();
+    mockGetImageFromAlbum.mockResolvedValue([{ ...first }, third, { ...second }, { ...third }]);
+    await helper.getImageList();
+    download.resolve(2048);
+    await firstRender;
+    await renderNext();
+    await renderNext();
+
+    expect(mockUrlToDisk.mock.calls.map(([photo]) => photo.id)).toEqual(["first", "third", "second"]);
+    expect(helper.localPhotoList).toHaveLength(3);
+
+    mockGetImageFromAlbum.mockResolvedValue([second, first, third]);
+    await helper.getImageList();
+    await renderNext();
+    expect(mockUrlToDisk.mock.calls[3][0].id).toBe("third");
+  });
+
+  it("keeps the repeat rate at zero within rounds and distributes photos across positions", async () => {
+    let seed = 0x4f6e6544;
+    vi.spyOn(Math, "random").mockImplementation(() => {
+      seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
+      return seed / 0x100000000;
+    });
+    helper.config.sort = "random";
+    const photoCount = 6;
+    const roundCount = 600;
+    const photos = Array.from({ length: photoCount }, (_, index) => createMockPhoto({ id: String(index) }));
+    mockGetImageFromAlbum.mockImplementation(() => Promise.resolve(photos.map((photo) => ({ ...photo }))));
+    await helper.getImageList();
+
+    for (let round = 0; round < roundCount; round++) {
+      for (let position = 0; position < photoCount; position++) {
+        if (position === photoCount / 2) await helper.getImageList();
+        await renderNext();
+      }
+    }
+
+    const played = mockUrlToDisk.mock.calls.map(([photo]) => Number(photo.id));
+    expect(played).toHaveLength(roundCount * photoCount);
+    const positionCounts = photos.map(() => Array<number>(photoCount).fill(0));
+    let withinRoundRepeats = 0;
+    let consecutiveRepeats = 0;
+    for (let start = 0; start < played.length; start += photoCount) {
+      const round = played.slice(start, start + photoCount);
+      withinRoundRepeats += round.length - new Set(round).size;
+      if (round[0] === played[start - 1]) consecutiveRepeats++;
+      round.forEach((photo, position) => positionCounts[photo][position]++);
+    }
+    expect(withinRoundRepeats).toBe(0);
+    expect(consecutiveRepeats).toBe(0);
+
+    // Expect 100 appearances per photo per position, with room for sampling variation.
+    for (const count of positionCounts.flat()) {
+      expect(count).toBeGreaterThanOrEqual(65);
+      expect(count).toBeLessThanOrEqual(135);
+    }
+  });
+
+  it("renders same-name files from different drives with distinct cache URLs", async () => {
+    const first = createMockPhoto();
+    const second = createMockPhoto({ parentReference: { ...first.parentReference, driveId: "drive-2" } });
+    mockGetImageFromAlbum.mockResolvedValue([first, second]);
+    await helper.getImageList();
+    await renderNext();
+    await renderNext();
+
+    const downloads = mockUrlToDisk.mock.calls;
+    expect(downloads.map(([photo]) => photo.parentReference.driveId).sort()).toEqual(["drive-1", "drive-2"]);
+    expect(downloads[0][1]).not.toBe(downloads[1][1]);
+    const urls = vi.mocked(helper.sendSocketNotification).mock.calls
+      .filter(([event]) => event === "RENDER_PHOTO")
+      .map(([, payload]) => payload.url);
+    expect(urls).toHaveLength(2);
+    expect(new Set(urls).size).toBe(2);
   });
 
   it("prepareShowPhoto refreshes expired URLs before rendering", async () => {
@@ -192,10 +284,7 @@ describe("node_helper.js", () => {
       baseUrlExpireDateTime: new Date(Date.now() - 60_000).toISOString(),
     });
 
-    helper.localPhotoList = [photo];
-    helper.selectedAlbums = [{ id: "album-1", name: "Album 1" } as any];
-
-    const result = await helper.prepareShowPhoto({ photoId: "photo-expired" });
+    const result = await helper.prepareShowPhoto(photo);
 
     expect(result).toBe(true);
     expect(mockRefreshItem).toHaveBeenCalledWith(photo);
