@@ -34,6 +34,11 @@ const MINIMUM_SCAN_INTERVAL = 1000 * 60 * 10;
  */
 let oneDrivePhotosInstance = null;
 
+/** @param {OneDriveMediaItem} photo */
+function photoKey(photo) {
+  return JSON.stringify([photo.parentReference?.driveId ?? "", photo.id]);
+}
+
 const nodeHelperObject = {
   /** @type {OneDriveMediaItem[]} */
   localPhotoList: [],
@@ -236,13 +241,7 @@ const nodeHelperObject = {
       const cachedPhotoList = JSON.parse(data.toString());
       // check if the cached photo list is empty
       if (Array.isArray(cachedPhotoList) && cachedPhotoList.length > 0) {
-        if (this.config.sort === "random") {
-          shuffle(cachedPhotoList);
-        }
-        this.localPhotoList = [...cachedPhotoList].map((photo, index) => {
-          photo._indexOfPhotos = index;
-          return photo;
-        });
+        this.setPhotoList(cachedPhotoList);
         this.log_info("successfully loaded photo list cache of ", this.localPhotoList.length, " photos");
         this.sendSocketNotification("UPDATE_STATUS", "");
         return true;
@@ -264,6 +263,38 @@ const nodeHelperObject = {
     }
   },
 
+  /** @param {OneDriveMediaItem[]} photos */
+  setPhotoList: function (photos) {
+    const uniquePhotos = new Map();
+    for (const photo of photos) {
+      const key = photoKey(photo);
+      if (!uniquePhotos.has(key)) {
+        uniquePhotos.set(key, photo);
+      }
+    }
+    this.localPhotoList = [...uniquePhotos.values()];
+    if (this.config.sort === "random") shuffle(this.localPhotoList);
+    this.localPhotoList.forEach((photo, index) => {
+      photo._indexOfPhotos = index;
+    });
+  },
+
+  nextRandomPhoto: function () {
+    const nextPhoto = this.localPhotoList.find((photo) => !this.attemptedRandomPhotoKeys.has(photoKey(photo)));
+    if (nextPhoto) return nextPhoto;
+
+    this.attemptedRandomPhotoKeys.clear();
+    const photos = shuffle(this.localPhotoList);
+    if (photos.length > 1 && photoKey(photos[0]) === this.lastRandomPhotoKey) {
+      const swapIndex = 1 + Math.floor(Math.random() * (photos.length - 1));
+      [photos[0], photos[swapIndex]] = [photos[swapIndex], photos[0]];
+    }
+    photos.forEach((photo, index) => {
+      photo._indexOfPhotos = index;
+    });
+    return photos[0];
+  },
+
   startUIRenderClock: function () {
     if (this.uiRunner) {
       this.log_info("UI render clock is already running. Skipped to re-create.");
@@ -273,6 +304,8 @@ const nodeHelperObject = {
     this.log_info("Starting UI render clock");
 
     this.uiPhotoIndex = 0;
+    this.attemptedRandomPhotoKeys = new Set();
+    this.lastRandomPhotoKey = undefined;
 
     this.uiRunner = createIntervalRunner(async () => {
       if (this.moduleSuspended) {
@@ -284,20 +317,19 @@ const nodeHelperObject = {
         return;
       }
 
-      if (this.uiPhotoIndex >= this.localPhotoList.length) {
-        this.uiPhotoIndex = 0;
-      }
-      const photo = this.localPhotoList[this.uiPhotoIndex];
-
-      const ret = await this.prepareShowPhoto({ photoId: photo.id });
-
-      if (ret) {
-        this.cleanUpTimer.push(photo.filename.toLocaleLowerCase() + "-cache.jpg");
-      }
-
-      this.uiPhotoIndex++;
-      if (this.uiPhotoIndex >= this.localPhotoList.length) {
-        this.uiPhotoIndex = 0;
+      let ret;
+      if (this.config.sort === "random") {
+        const photo = this.nextRandomPhoto();
+        const key = photoKey(photo);
+        // The list can be refreshed while the image is being downloaded.
+        this.attemptedRandomPhotoKeys.add(key);
+        ret = await this.prepareShowPhoto(photo);
+        if (ret) this.lastRandomPhotoKey = key;
+      } else {
+        if (this.uiPhotoIndex >= this.localPhotoList.length) this.uiPhotoIndex = 0;
+        ret = await this.prepareShowPhoto(this.localPhotoList[this.uiPhotoIndex]);
+        this.uiPhotoIndex++;
+        if (this.uiPhotoIndex >= this.localPhotoList.length) this.uiPhotoIndex = 0;
       }
 
       if (!ret) {
@@ -319,10 +351,11 @@ const nodeHelperObject = {
 
     this.scanTimer = createIntervalRunner(async () => {
       const nextScanDt = new Date(Date.now() + this.config.scanInterval);
+      const hasPhotos = this.localPhotoList.length > 0;
       await this.scanJob();
       this.log_info("Next scan will be at", nextScanDt.toLocaleString());
 
-      if (this.uiRunner) {
+      if (this.uiRunner && (this.config.sort !== "random" || (!hasPhotos && this.localPhotoList.length > 0))) {
         this.uiRunner.skipToNext();
       }
 
@@ -460,14 +493,9 @@ const nodeHelperObject = {
             if (at.isAfter(bt) && this.config.sort === "old") return 1;
             return -1;
           });
-        } else {
-          shuffle(photos);
         }
-        this.log_info(`Total indexed photos: ${photos.length}`);
-        this.localPhotoList = [...photos].map((photo, index) => {
-          photo._indexOfPhotos = index;
-          return photo;
-        });
+        this.setPhotoList(photos);
+        this.log_info(`Total indexed photos: ${this.localPhotoList.length}`);
         if (this.photoRefreshPointer >= this.localPhotoList.length) {
           this.photoRefreshPointer = 0;
         }
@@ -480,15 +508,11 @@ const nodeHelperObject = {
     }
   },
 
-  prepareShowPhoto: async function ({ photoId }) {
-    const photo = this.localPhotoList.find((p) => p.id === photoId);
-    if (!photo) {
-      this.log_error(`Photo with id ${photoId} not found in local list`);
-      return false;
-    }
+  /** @param {OneDriveMediaItem} photo */
+  prepareShowPhoto: async function (photo) {
     const album = this.selectedAlbums.find((a) => a.id === photo._albumId);
 
-    this.log_info("Loading to UI:", { id: photoId, filename: photo.filename, album: album?.name });
+    this.log_info("Loading to UI:", { id: photo.id, filename: photo.filename, album: album?.name });
 
     if (photo?.baseUrlExpireDateTime) {
       const expireDt = new Date(photo.baseUrlExpireDateTime);
@@ -506,7 +530,7 @@ const nodeHelperObject = {
       }
     }
 
-    const cacheFilename = photo.filename.toLocaleLowerCase() + "-cache.jpg";
+    const cacheFilename = crypto.createHash("sha256").update(photoKey(photo)).digest("hex") + "-cache.jpg";
 
     const photoLocalPath = path.join(this.photoCacheDirPath(), cacheFilename);
 
@@ -516,6 +540,7 @@ const nodeHelperObject = {
       const fileSizeInKB = (fileSize / 1024).toFixed(2);
 
       const url = `modules/${this.name}/cache/photos/${encodeURIComponent(cacheFilename)}`;
+      this.cleanUpTimer.push(cacheFilename);
       const payload = { photo, album, url };
       this.log_info("Image send to UI:");
       this.log_info(JSON.stringify({ id: photo.id, filename: photo.filename, index: photo._indexOfPhotos, fileSizeInKB }));
