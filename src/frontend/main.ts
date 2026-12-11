@@ -156,6 +156,7 @@ Module.register<Config>("MMM-OneDrive", {
       img.style.visibility = "";
       // Intentionally trigger a browser reflow/layout recalculation by reading offsetWidth.
       // This ensures that CSS animations restart properly after the style change.
+      // oxlint-disable-next-line typescript/no-meaningless-void-operator
       void img.offsetWidth;
       requestAnimationFrame(() => {
         currentDiv.classList.add("animated");
