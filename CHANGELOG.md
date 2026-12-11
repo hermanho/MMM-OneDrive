@@ -1,5 +1,11 @@
 # MMM-OneDrive Change Log
 
+**`[1.10.0] - 2026/12/11`**
+- Fixed: random slideshows now show each eligible photo once per round and preserve progress across album scans
+- Fixed: prevent the same photo from appearing at the boundary between random rounds
+- Fixed: deduplicate indexed photos and use unique cache paths for photos with matching names or IDs from different drives
+- Build(deps): update dependencies
+
 **`[1.9.5] - 2026/11/13`**
 - Fixed: prevent concurrent OneDrive authentication attempts from starting multiple device-code sign-ins
 - Fixed: skip redundant retries when silent authentication requires user interaction
